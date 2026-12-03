@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "note": "Mise à jour automatique",
+  "fichiers": [
+    {
+      "fichier": "Code.gs",
+      "sha256": "e9b17a6ae17178cfcffdcad9ce8f3e698525c51b883727f917cc88f50dc96125"
+    },
+    {
+      "fichier": "MiseAJour.gs",
+      "sha256": "50b140e60b0f87e0bd2a3b60d868d2f91b3e1f8456661bcdff050ba0bbb5efe4"
+    },
+    {
+      "fichier": "Notifications.gs",
+      "sha256": "ea89b56bec5d138f4522e2403078ac13239ab07b454476e89d585dd0bc5d0389"
+    },
+    {
+      "fichier": "Sauvegarde.gs",
+      "sha256": "fbeaa24e64a001719845e1968e84fbedb5afc16c9465b0477dfe94e8e383066b"
+    },
+    {
+      "fichier": "appsscript.json",
+      "sha256": "4f095e661ef78d52058d586ea755b63928160abc13a7d9479e163a635a06a856"
+    }
+  ]
+}
