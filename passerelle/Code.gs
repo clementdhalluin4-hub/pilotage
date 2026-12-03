@@ -9,7 +9,7 @@
 
 var COLUMNS = {
   Taches: ['id', 'titre', 'statut', 'prio', 'entite', 'type', 'duree_min', 'echeance', 'jour', 'debut', 'ordre',
-           'contexte', 'origine', 'cree_le', 'maj_le', 'fait_le', 'duree_reelle_min', 'notion_url', 'suite_de', 'etape', 'cloche'],
+           'contexte', 'origine', 'cree_le', 'maj_le', 'fait_le', 'duree_reelle_min', 'notion_url', 'suite_de', 'etape', 'cloche', 'duree_initiale'],
   Journal: ['horodatage', 'tache_id', 'action', 'jour', 'debut', 'duree_prevue', 'duree_reelle', 'type', 'entite', 'prio', 'detail'],
   Regles: ['id', 'texte', 'categorie', 'cle', 'valeur', 'preuve', 'statut', 'source', 'cree_le', 'decide_le'],
   Plan: ['id', 'jour', 'tache_id', 'debut', 'duree_min', 'raison', 'statut', 'auteur', 'cree_le', 'regle'],
@@ -279,11 +279,17 @@ function doPost(e) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    var ops = body.ops || [], taches = false, resultat = null;
+    var ops = body.ops || [], taches = false, resultat = null, dejaJournal = null;
     ops.forEach(function (op) {
       if (notifOp_(op)) { if (op.resultat) resultat = op.resultat; return; }
       if (op.type === 'tache') { upsert_('Taches', 'id', op.data); taches = true; }
-      else if (op.type === 'journal') append_('Journal', [op.data]);
+      else if (op.type === 'journal') {
+        // Un envoi interrompu (app fermée sur l'iPhone) est renvoyé plus tard : on ne l'écrit pas deux fois
+        if (!dejaJournal) dejaJournal = journalRecent_();
+        var cj = cleJournal_(op.data);
+        if (dejaJournal[cj]) return;
+        dejaJournal[cj] = true; append_('Journal', [op.data]);
+      }
       else if (op.type === 'regle') upsert_('Regles', 'id', op.data);
       else if (op.type === 'plan') upsert_('Plan', 'id', op.data);
       else if (op.type === 'humeur') upsert_('Humeur', 'jour', op.data);
@@ -296,6 +302,14 @@ function doPost(e) {
   } finally {
     lock.releaseLock();
   }
+}
+function cleJournal_(e) { return [String(e.horodatage), String(e.tache_id), String(e.action)].join('|'); }
+function journalRecent_() {
+  var sh = ss_().getSheetByName('Journal'), out = {};
+  if (!sh || sh.getLastRow() < 2) return out;
+  var n = Math.min(400, sh.getLastRow() - 1);
+  sh.getRange(sh.getLastRow() - n + 1, 1, n, 3).getDisplayValues().forEach(function (r) { out[r.join('|')] = true; });
+  return out;
 }
 function jourMoins_(n) { var d = new Date(); d.setDate(d.getDate() - n); return Utilities.formatDate(d, 'Europe/Paris', 'yyyy-MM-dd'); }
 
@@ -330,6 +344,12 @@ function santeBrute_(d) {
     row.lever = Utilities.formatDate(new Date(Math.max.apply(null, spans.map(function (s) { return s[1]; }))), 'Europe/Paris', 'HH:mm');
   }
   row.source = String(d.source || 'iphone');
+  // Une nuit saisie à la main dans TRINITY (cadran du matin) prime sur l'estimation de l'iPhone :
+  // le raccourci ne met alors à jour que les pas.
+  var existante = readSheet_('Sante').filter(function (r) { return String(r.jour) === jour; })[0];
+  if (existante && String(existante.source) === 'manuel' && existante.sommeil_min !== '') {
+    delete row.sommeil_min; delete row.coucher; delete row.lever; row.source = 'manuel';
+  }
   upsert_('Sante', 'jour', row);
 }
 function liste_(v) {

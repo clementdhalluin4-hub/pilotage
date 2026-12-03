@@ -40,7 +40,8 @@
     repos: { label: 'Repos', aide: 'Un temps pour souffler, compté dans ta journée.' },
     social: { label: 'Social', aide: 'Compté dans tes heures sociales de la semaine.' },
     sport: { label: 'Sport', aide: 'Compté dans tes séances de la semaine.' },
-    perso: { label: 'Perso', aide: 'Un temps à toi, hors travail.' }
+    perso: { label: 'Perso', aide: 'Un temps à toi, hors travail.' },
+    tampon: { label: 'Tampon', aide: 'Un créneau laissé vide pour absorber les imprévus : TRINITY ne place rien dessus.' }
   };
   var CAT_BUDGET = { sport: 'sport', social: 'social', repos: 'perso', perso: 'perso' };
   function catLabel(k) { return (CATS[k] || CATS.bloque).label; }
@@ -212,6 +213,7 @@
     if (n === 3 && dette >= 180) { avance = 60; raison = 'dette de sommeil de ' + fmtH(dette) + ' sur 3 nuits'; }
     else if ((nuit && nuit < 360) || en === 'fatigue') { avance = 45; raison = nuit && nuit < 360 ? 'nuit de ' + fmtH(nuit) : 'énergie basse'; }
     else if ((nuit && nuit < 420) || en === 'moyen') { avance = 30; raison = nuit && nuit < 420 ? 'nuit de ' + fmtH(nuit) : 'énergie moyenne'; }
+    if (T.deuxLongues && T.deuxLongues(d) && avance < 45) { avance = 45; raison = 'deux journées de plus de 12 h d\'affilée'; }
     if (!avance) return null;
     var base = C.toMin(P().coucher) != null ? C.toMin(P().coucher) : 23 * 60;
     if (base < 12 * 60) base += 1440;
@@ -326,7 +328,7 @@
       '<p class="sd-dur">' + fmtH(span) + '</p><p class="sd-obj' + (ok ? ' is-ok' : '') + '">' + (ok ? 'Objectif de sommeil atteint.' : 'Il te manque ' + fmtH(OBJ_SOMMEIL - span) + ' sur ton objectif de ' + fmtH(OBJ_SOMMEIL) + '.') + '</p>';
   }
   function reveilHtml(d) {
-    if (d !== today() || nuitSaisie(d)) return '';
+    if (d !== today() || nuitSaisie(d) || (T.frais && !T.frais())) return ''; // données à jour d'abord : la nuit a peut-être été saisie sur l'autre appareil
     var st = dialState(d);
     return '<section class="block sleepdial"><div class="block-head"><h2>Ta nuit</h2></div>' +
       '<div class="sd-wrap" id="sd-wrap">' + dialSvg(st) + '</div><div id="sd-info">' + dialInfo(st) + '</div>' +

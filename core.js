@@ -4,7 +4,7 @@
   'use strict';
 
   var ENTITES = ['ETS MAURAGE', 'LRB', '1001 Fenêtres', '1001 Travaux', 'Fili Floc', 'Master', 'Perso', 'Sport', 'Social'];
-  var TYPES = ['Fond', 'Rapide', 'Relance', 'Terrain', 'Rendez-vous', 'Prospection mail', 'Prospection tél', 'Temps perso'];
+  var TYPES = ['Fond', 'Rapide', 'Relance', 'Terrain', 'Rendez-vous', 'Prospection mail', 'Prospection tél', 'Appels mairies', 'Temps perso'];
   /* Genres hors tâche de travail : les temps perso se placent comme des tâches mais ne comptent pas
      dans le travail ; les interstices (café, route, appel reçu) servent seulement à l'analyse. */
   var PERSO = 'Temps perso', INTERSTICE = 'Interstice';
@@ -57,7 +57,7 @@
   ];
   var TYPE_WORDS = [[/^(relance|relancer|rappeler)$/, 'Relance'], [/^(rapide)$/, 'Rapide'], [/^(fond)$/, 'Fond'],
                     [/^(terrain|deplacement)$/, 'Terrain'], [/^(rdv|rendez-vous)$/, 'Rendez-vous'],
-                    [/^(emailing|e-mailing|prospmail)$/, 'Prospection mail'], [/^(phoning|prosptel)$/, 'Prospection tél'],
+                    [/^(emailing|e-mailing|prospmail)$/, 'Prospection mail'], [/^(phoning|prosptel)$/, 'Prospection tél'], [/^(mairies|mairie)$/, 'Appels mairies'],
                     [/^(bloc|perso-bloc)$/, 'Temps perso']];
   var DAY_WORDS = { lundi: 1, mardi: 2, mercredi: 3, jeudi: 4, vendredi: 5, samedi: 6, dimanche: 7 };
 
@@ -292,9 +292,35 @@
     return out;
   }
 
+  /* Correction automatique des durées (règles d'adaptation v1) : par type ET entité, dès 5 tâches mesurées
+     sur 8 semaines glissantes, si l'écart médian dépasse 20 %, la durée proposée est corrigée de cet écart
+     (plafond : durée doublée). Le calcul est figé chaque vendredi. La durée prévue de référence est la durée
+     d'origine (duree_initiale), pas celle modifiée juste avant de cocher. */
+  var AUTO = {};
+  function vendrediRef(today) { var w = weekday(today); return addDays(today, w >= 5 ? 5 - w : -(w + 2)); }
+  function autoCoefs(journal, today) {
+    var ref = vendrediRef(today), from = addDays(ref, -56), g = {};
+    journal.forEach(function (e) {
+      if (e.action !== 'fait' || e.type === PERSO || e.type === INTERSTICE) return;
+      var j = String(e.horodatage).slice(0, 10), r = num(e.duree_reelle), pv = num(e.duree_prevue);
+      if (j < from || j > ref || !r || !pv || r > 720) return;
+      var k = (e.type || '') + '|' + (e.entite || '');
+      (g[k] = g[k] || []).push(r / pv);
+    });
+    var out = {};
+    Object.keys(g).forEach(function (k) {
+      if (g[k].length < 5) return;
+      var m = median(g[k]);
+      if (Math.abs(m - 1) > 0.2) out[k] = { coef: Math.min(2, Math.round(m * 100) / 100), n: g[k].length };
+    });
+    return out;
+  }
+  function setAuto(m) { AUTO = m || {}; }
+  function autoFor(task) { return AUTO[(task.type || '') + '|' + (task.entite || '')] || null; }
   function coefFor(task, regles, marge) {
     var r = acceptedRule(regles, 'coef:type:' + task.type) || acceptedRule(regles, 'coef:entite:' + task.entite);
     if (r && num(r.valeur)) return num(r.valeur);
+    var a = autoFor(task); if (a) return a.coef;
     return 1 + marge;
   }
   function correctedDuration(task, regles, params) {
@@ -347,12 +373,19 @@
     var workday = w <= 5 && !cours;
     var obl = workday ? ranges(params.obligatoire || '09:00-12:00,14:00-18:00') : [];
     var oblig = obl.reduce(function (s, r) { return s + r[1] - r[0]; }, 0);
+    // Les cours de l'emploi du temps sont du travail obligatoire : comptés sans saisie dans le temps de travail
+    var coursFait = 0;
+    coursSpans.forEach(function (r) {
+      if (opts.today && day < opts.today) coursFait += r[1] - r[0];
+      else if (opts.today && day === opts.today && opts.nowMin != null) coursFait += Math.max(0, Math.min(r[1], opts.nowMin) - r[0]);
+    });
     // Créneaux bloqués pendant les heures obligatoires : ce temps n'est plus disponible pour le travail
     var blq = num((opts.creneaux || {}).bloque_oblig) || 0;
     if (blq) oblig = Math.max(0, oblig - blq);
+    oblig += coursMin;
     var sl = sleepSpan(params);
     var c = { travail_oblig: 0, travail_add: 0, revision: 0, projets: 0, sport: 0, social: 0, perso: 0, interstices: 0 };
-    var horsSommeil = false, fait = 0;
+    var horsSommeil = false, fait = coursFait;
     var seances = opts.seances || [], avecSeance = {};
     (opts.avecSeance || []).forEach(function (id) { avecSeance[id] = true; });
     function addWork(a, d) {
@@ -382,6 +415,9 @@
       addWork(a, d);
     });
     // Le travail sans heure remplit d'abord l'obligatoire, le surplus devient additionnel
+    var obligHorsCours = oblig - coursMin;
+    if (c.travail_oblig > obligHorsCours) { c.travail_add += c.travail_oblig - obligHorsCours; c.travail_oblig = obligHorsCours; }
+    c.travail_oblig += coursMin;
     if (c.travail_oblig > oblig) { c.travail_add += c.travail_oblig - oblig; c.travail_oblig = oblig; }
     var repas = (w <= 5 ? Math.max(0, toMin(params.midi_fin || '13:30') - toMin(params.midi_debut || '12:00')) : 60) + (num(params.repas_soir_min) || 45);
     var route = workday ? (num(opts.routeMin) || num(params.trajet_min) || 0) : 0;
@@ -389,13 +425,16 @@
     var cibleRev = Math.round((num(params.master_h_semaine) || 0) * 60 / 7);
     var cibleProj = Math.round((num(params.projets_h_semaine) || 0) * 60 / 7);
     var repos = num(params.repos_min) || 90;
-    var fixe = oblig + coursMin + repas + route + c.sport + c.social + c.perso + c.interstices;
+    var fixe = oblig + repas + route + c.sport + c.social + c.perso + c.interstices;
     var reste = eveil - fixe - repos - Math.max(c.revision, cibleRev) - Math.max(c.projets, cibleProj);
     var addMax = num(workday ? params.additionnel_max_min : params.additionnel_libre_max_min);
     if (addMax === null) addMax = workday ? 180 : 120;
     var add = Math.max(0, Math.min(reste, addMax));
     var allege = opts.humeurVeille != null && +opts.humeurVeille <= 2;
     if (allege) add = add / 2;
+    // Deux journées réelles de plus de 12 h d'affilée : soir sans travail ni révision conseillé
+    var repos2 = !!opts.deuxLongues;
+    if (repos2) { add = 0; cibleRev = 0; allege = true; }
     // Nuit courte ou énergie basse : la charge proposée baisse, l'obligatoire ne bouge pas
     var nuit = num(opts.nuitMin), en = opts.energie || '', baisse = 0, fatigue = '';
     if ((nuit !== null && nuit > 0 && nuit < 360) || en === 'fatigue') { baisse = 0.2; fatigue = nuit !== null && nuit > 0 && nuit < 360 ? 'nuit de ' + fmtDur(nuit) : 'énergie basse'; }
@@ -403,7 +442,7 @@
     if (baisse) { add = Math.max(0, add - baisse * (oblig + add)); allege = true; }
     add = Math.floor(add / 15) * 15;
     var travail = c.travail_oblig + c.travail_add;
-    var occupe = travail + coursMin + repas + route + c.revision + c.projets + c.sport + c.social + c.perso + c.interstices;
+    var occupe = travail + repas + route + c.revision + c.projets + c.sport + c.social + c.perso + c.interstices;
     return {
       jour: day, workday: workday, cours: cours, weekend: w > 5,
       sommeil: sl.duree, lever: sl.lever, coucher: sl.coucher, eveil: eveil,
@@ -414,7 +453,7 @@
       revision: c.revision, cibleRevision: cibleRev, projets: c.projets, cibleProjets: cibleProj,
       sport: c.sport, social: c.social, perso: c.perso, interstices: c.interstices,
       repas: repas, route: route, libre: Math.max(0, eveil - occupe),
-      depasse: travail > oblig + add, horsSommeil: horsSommeil
+      depasse: travail > oblig + add, horsSommeil: horsSommeil, deuxLongues: repos2
     };
   }
 
@@ -517,15 +556,20 @@
       }
       // Prospection téléphonique : jamais avant l'heure fixée (17 h par défaut)
       var minStart = t.type === 'Prospection tél' && telMin !== null ? telMin : null;
+      var maxEnd = t.type === 'Appels mairies' ? (toMin(params.mairies_fin || '17:00') || 1020) : null;
+      var auto = autoFor(t);
+      if (auto && !acceptedRule(regles, 'coef:type:' + t.type) && !acceptedRule(regles, 'coef:entite:' + t.entite)) d = Math.max(5, Math.round(d * auto.coef / 5) * 5);
       for (var k = 0; k < order.length; k++) {
         var f = free[order[k]], s0 = minStart !== null ? Math.max(f[0], minStart) : f[0];
+        if (maxEnd !== null && s0 + d > maxEnd) continue;
         // Pendant le travail obligatoire, rien que du travail : Master, Perso, Sport… passent après
         if (!isPro(t)) obl.forEach(function (r) { if (overlap(s0, s0 + d, r[0], r[1]) > 0) s0 = Math.max(s0, r[1]); });
         if (f[1] - s0 < d) continue;
         if (avoid.indexOf(t.type + ':' + bucketOf(fromMin(s0))) !== -1) { evite = acceptedRule(regles, 'eviter:' + t.type + ':' + bucketOf(fromMin(s0))); continue; }
         // La règle qui a pesé sur cette proposition, pour mesurer ensuite son taux d'acceptation
         var regle = (prefBucket && fondRule && t.type === 'Fond' && bucketOf(fromMin(s0)) === fondRule.valeur ? fondRule : null) || evite || coefR;
-        plan.push({ tache_id: t.id, debut: fromMin(s0), duree_min: d, raison: raison + (regle ? ', selon une règle apprise' : ''), regle: regle ? regle.id : '' });
+        var ajust = auto && d !== (num(t.duree_min) || 30) ? ', durée ajustée à ' + fmtDur(d) + ' (écart mesuré sur ' + auto.n + ' tâches)' : '';
+        plan.push({ tache_id: t.id, debut: fromMin(s0), duree_min: d, raison: raison + ajust + (regle ? ', selon une règle apprise' : ''), regle: regle ? regle.id : (ajust ? 'auto:duree' : '') });
         if (s0 > f[0]) { free.push([s0 + d, f[1]]); f[1] = s0; } else f[0] += d;
         used += dc;
         return true;
@@ -536,6 +580,7 @@
       var raison = t.echeance && t.echeance < today ? 'En retard' : (t.echeance && t.echeance <= addDays(today, 1) ? 'Échéance proche' : (+t.prio === 1 ? 'Priorité rouge' : 'À avancer'));
       if (t.type === 'Prospection mail') raison += ', envoi programmé à ' + (params.envoi_mail || '08:00');
       if (t.type === 'Prospection tél') raison += ', appels après ' + (params.tel_debut || '17:00');
+      if (t.type === 'Appels mairies') raison += ', avant la fermeture des mairies';
       var pref = t.type === 'Fond' ? (fondRule ? fondRule.valeur : '8-10') : null;
       if (t.type === 'Fond' && !fondRule && free.length) pref = bucketOf(fromMin(free[0][0]));
       place(t, pref, raison);
@@ -637,6 +682,7 @@
     parseQuick: parseQuick, stats: stats, suggestions: suggestions, correctedDuration: correctedDuration,
     capacityFor: capacityFor, dayBudget: dayBudget, ranges: ranges, sleepSpan: sleepSpan, category: category, cascade: cascade,
     PERSO: PERSO, INTERSTICE: INTERSTICE, INTERSTICES: INTERSTICES, isPerso: isPerso, isInterstice: isInterstice, isWork: isWork, isPro: isPro, PRO: PRO, rootId: rootId,
+    autoCoefs: autoCoefs, setAuto: setAuto, autoFor: autoFor, median: median, overlap: overlap, evSpan: evSpan,
     freeSlots: freeSlots, isCoursDay: isCoursDay, proposePlan: proposePlan, rank: rank, setRates: setRates,
     bucketOf: bucketOf, acceptedRule: acceptedRule, num: num, norm: norm,
     assez: assez, observation: observation, ruleStats: ruleStats, ruleEffect: ruleEffect

@@ -1,10 +1,10 @@
 {
-  "version": 1,
-  "note": "Mise à jour automatique",
+  "version": 2,
+  "note": "Journée réelle, bilan du soir, durée d'origine, synchronisation",
   "fichiers": [
     {
       "fichier": "Code.gs",
-      "sha256": "e9b17a6ae17178cfcffdcad9ce8f3e698525c51b883727f917cc88f50dc96125"
+      "sha256": "44e0c92732815ade607b5c7b5fb3fac6fdc8899cb5d7fa736cb067c713d46fcc"
     },
     {
       "fichier": "MiseAJour.gs",

@@ -1,6 +1,6 @@
 /* Garde le site disponible hors ligne ; les données passent toujours par le réseau. */
-var CACHE = 'trinity-v14';
-var SHELL = ['./', 'index.html', 'style.css?v=14', 'core.js?v=14', 'vie.js?v=14', 'app.js?v=14', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
+var CACHE = 'trinity-v15';
+var SHELL = ['./', 'index.html', 'style.css?v=15', 'core.js?v=15', 'vie.js?v=15', 'travail.js?v=15', 'app.js?v=15', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
 self.addEventListener('install', function (e) { e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); })); });
 self.addEventListener('activate', function (e) { e.waitUntil(caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k !== CACHE && k !== 'trinity-cfg'; }).map(function (k) { return caches.delete(k); })); }).then(function () { return self.clients.claim(); })); });
 self.addEventListener('fetch', function (e) {

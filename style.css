@@ -1025,3 +1025,36 @@ body.is-locked main, body.is-locked .top, body.is-locked .nav, body.is-locked #t
 .sd-en { justify-content: center; }
 .sleepdial .row-actions { justify-content: center; margin-top: 12px; }
 .derail { margin-top: 12px; }
+
+/* Créneau tampon */
+.is-cat-tampon { --c: #FFC46B; }
+.ev-block.is-cat-tampon { background: repeating-linear-gradient(135deg, rgba(255,196,107,.18) 0 8px, rgba(255,196,107,.05) 8px 16px); }
+.chip.is-cat-tampon { box-shadow: inset 3px 0 0 var(--c); }
+
+/* Journée réelle, bilan du soir */
+.amp-card, .bilan-soir { background: var(--glass); border: 1px solid var(--line); border-radius: 18px; padding: 14px 16px; }
+.amp-card .block-head, .bilan-soir .block-head { margin-bottom: 6px; }
+.bilan-soir.is-done { background: none; border: 0; padding: 0; }
+.bilan-item .field-row { margin-top: 8px; }
+
+/* Ma semaine : heures réelles et obligatoires */
+.sem-tot { font-size: .92rem; color: var(--ink-2); }
+.sem-tot b { color: var(--ink); }
+.sem-tot em { font-style: normal; color: var(--ink-3); }
+.wk-bars { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; align-items: end; padding: 12px 12px 8px; border-radius: 16px; background: var(--glass); border: 1px solid var(--line-2); }
+.wk-col { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.wk-track { position: relative; width: 100%; max-width: 34px; height: 96px; border-radius: 8px; background: rgba(255,255,255,.04); overflow: hidden; }
+.wk-bar { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 8px 8px 0 0; background: var(--c-work); }
+.wk-bar.is-capte { background: repeating-linear-gradient(135deg, rgba(155,107,255,.75) 0 5px, rgba(155,107,255,.35) 5px 10px); }
+.wk-col.is-long .wk-bar { background: #FF6B6B; }
+.wk-obl { position: absolute; left: -2px; right: -2px; height: 2px; background: var(--ink); opacity: .7; }
+.wk-v { font-size: .78rem; color: var(--ink-2); min-height: 1em; font-variant-numeric: tabular-nums; }
+.wk-l { font-size: .75rem; color: var(--ink-3); font-weight: 600; }
+.wk-col.is-today .wk-l { color: var(--ink); }
+.wk-col.is-future .wk-track { opacity: .5; }
+.wk-leg { margin-top: 8px; }
+.wk-leg i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin: 0 4px 0 10px; vertical-align: -1px; }
+.wk-leg i:first-child { margin-left: 0; }
+.wk-leg .k-bar { background: var(--c-work); }
+.wk-leg .k-capte { background: repeating-linear-gradient(135deg, rgba(155,107,255,.75) 0 3px, rgba(155,107,255,.35) 3px 6px); }
+.wk-leg .k-obl { height: 2px; background: var(--ink); opacity: .7; }

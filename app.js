@@ -119,13 +119,15 @@
     queue.push({ type: type, data: JSON.parse(JSON.stringify(data)) }); applyOp({ type: type, data: data }); persist(); scheduleFlush(); }
 
   var flushTimer = null, flushing = false, retryDelay = 2000;
-  function scheduleFlush(delay) { if (!cfg) return; clearTimeout(flushTimer); flushTimer = setTimeout(flush, delay == null ? 700 : delay); }
-  function flush() {
-    if (!cfg || flushing || !queue.length) return;
+  function scheduleFlush(delay) { if (!cfg) return; clearTimeout(flushTimer); flushTimer = setTimeout(flush, delay == null ? 400 : delay); }
+  function flush(urgent) {
+    if (!cfg || !queue.length) return;
+    if (urgent) clearTimeout(flushTimer);
+    if (flushing) return;
     flushing = true; setSync('envoi');
     var batch = queue.filter(sendable).slice(0, 40);
     if (!batch.length) { flushing = false; setSync(queue.length ? 'attente' : 'ok'); return; }
-    fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, ops: batch }), headers: { 'Content-Type': 'text/plain;charset=utf-8' } })
+    fetch(cfg.url, { method: 'POST', keepalive: !!urgent, body: JSON.stringify({ key: cfg.key, ops: batch }), headers: { 'Content-Type': 'text/plain;charset=utf-8' } })
       .then(function (r) { return r.json(); })
       .then(function (res) {
         flushing = false;
@@ -145,12 +147,21 @@
     return fetch(url).then(function (r) { return r.json(); }).then(function (res) {
       if (!res.ok) { setSync(res.erreur === 'cle' ? 'cle' : 'erreur'); return; }
       ['taches', 'journal', 'regles', 'plan', 'humeur', 'sante', 'vie', 'creneaux', 'objectifs', 'mesures', 'competences'].forEach(function (k) { S[k] = res[k] || []; });
-      S.passerelle_v = C.num(res.version) || 1; ui.loadedOk = true;
+      S.passerelle_v = C.num(res.version) || 1; ui.loadedOk = true; ui.freshAt = Date.now();
       S.parametres = res.parametres || {}; S.evenements = res.evenements || []; S.base_id = res.base_id || ''; S.synchro = nowIso();
       queue.forEach(applyOp);
+      if (ui.whyShown && ui.whyShown.length && $('#sheet').open) {
+        var encore = pendingWhy().map(function (w) { return w.id; });
+        if (!ui.whyShown.some(function (w) { return encore.indexOf(w.id) !== -1; })) { ui.whyShown = []; LS.set('pp.whyDay', today()); closeSheet(); }
+      }
       persist(); setSync(queue.filter(sendable).length ? 'envoi' : (queue.length ? 'attente' : 'ok')); afterLoad(); scheduleFlush(0);
     }).catch(function () { setSync('horsligne'); afterLoad(); });
   }
+  /* Données fraîches : chargées depuis la base il y a moins de 5 minutes. Les décisions qui écrivent
+     dans le Journal (tâches non faites, questions « Pourquoi ? », dérives) ne se prennent que sur des
+     données fraîches : sinon un appareil resté en arrière-plan reposerait des questions déjà réglées sur l'autre. */
+  function frais() { return !cfg || (ui.freshAt && Date.now() - ui.freshAt < 5 * 60000); }
+  TRI.frais = frais;
   function setSync(st) {
     ui.syncState = st;
     var el = $('#sync'); if (!el) return;
@@ -161,7 +172,7 @@
   /* Tâches reportées : une tâche prévue un jour passé et non faite revient dans la liste à placer */
   function afterLoad() {
     var t = today();
-    S.taches.forEach(function (task) {
+    if (frais()) S.taches.forEach(function (task) {
       if (task.jour && task.jour < t && C.isPerso(task) && task.statut !== 'Fait' && task.statut !== 'Supprimée') {
         // Un temps perso passé reste sur son jour : on le considère comme tenu
         task.statut = 'Fait'; task.fait_le = task.jour + 'T23:59:00'; task.maj_le = nowIso(); push('tache', task);
@@ -174,9 +185,9 @@
         push('tache', task);
       }
     });
-    migrateWhy();
+    if (frais()) { migrateWhy(); deriveVeille(); }
     majRates();
-    deriveVeille();
+    C.setAuto(TRI.phaseAdaptation && TRI.phaseAdaptation() ? C.autoCoefs(S.journal, t) : {});
     triSiri();
     checkRules();
     render();
@@ -259,7 +270,7 @@
     extra = extra || {};
     push('journal', {
       horodatage: nowIso(), tache_id: task.id, action: action, jour: task.jour || '', debut: task.debut || '',
-      duree_prevue: task.duree_min || '', duree_reelle: extra.duree_reelle || '', type: task.type || '', entite: task.entite || '',
+      duree_prevue: ((action === 'fait' || action === 'seance') && task.duree_initiale ? task.duree_initiale : task.duree_min) || '', duree_reelle: extra.duree_reelle || '', type: task.type || '', entite: task.entite || '',
       prio: task.prio || '', detail: extra.detail || ''
     });
   }
@@ -268,6 +279,8 @@
     opts = opts || {};
     var wasPlaced = !!(task.jour && task.debut);
     var before = { jour: task.jour, debut: task.debut };
+    // La durée prévue d'origine est gardée : une durée relevée juste avant de cocher ne fausse pas les écarts d'estimation
+    if (changes.duree_min != null && String(changes.duree_min) !== String(task.duree_min) && !task.duree_initiale && task.duree_min) changes.duree_initiale = task.duree_min;
     Object.assign(task, changes); task.maj_le = nowIso();
     push('tache', task);
     var placed = !!(task.jour && task.debut);
@@ -300,6 +313,7 @@
     var maxOrdre = S.taches.reduce(function (m, t) { return Math.max(m, C.num(t.ordre) || 0); }, 0);
     var task = Object.assign({ id: uid('t'), titre: 'Sans titre', statut: 'À faire', prio: 2, entite: 'ETS MAURAGE', type: 'Fond', duree_min: 30,
       echeance: '', jour: '', debut: '', ordre: maxOrdre + 10, contexte: '', origine: 'Site', cree_le: nowIso(), maj_le: nowIso(), fait_le: '', duree_reelle_min: '' }, fields);
+    if (!task.duree_initiale) task.duree_initiale = task.duree_min;
     push('tache', task); log(task, 'cree');
     if (task.jour && task.debut) log(task, 'place');
     return task;
@@ -353,7 +367,8 @@
     var mv = moodOf(C.addDays(day, -1));
     return C.dayBudget(day, events(day).concat((S.evenements || []).filter(function (e) { return e.journee; })), S.taches, S.regles, P(),
       { humeurVeille: mv ? mv.note : null, routeMin: routeLearned(), seances: seancesOf(day), avecSeance: avecSeance(), dejaPasse: spentMap(),
-        creneaux: TRI.hooks.creneauxMin ? TRI.hooks.creneauxMin(day) : null, nuitMin: nuitOf(day), energie: TRI.energie ? TRI.energie(day) : '' });
+        creneaux: TRI.hooks.creneauxMin ? TRI.hooks.creneauxMin(day) : null, nuitMin: nuitOf(day), energie: TRI.energie ? TRI.energie(day) : '',
+        today: today(), nowMin: nowMin(), deuxLongues: TRI.deuxLongues ? TRI.deuxLongues(day) : false });
   }
   function nuitOf(day) {
     var sa = (S.sante || []).filter(function (x) { return String(x.jour).slice(0, 10) === day; })[0];
@@ -551,7 +566,9 @@
     if (!C.isWork(t)) return;
     if (pendingWhy().some(function (w) { return w.id === t.id; })) return;
     orig = orig || {};
-    log(t, 'question', { detail: [kind, orig.jour || t.jour || '', orig.debut || t.debut || ''].join('|') });
+    var det = [kind, orig.jour || t.jour || '', orig.debut || t.debut || ''].join('|');
+    if (S.journal.some(function (e) { return e.action === 'question' && e.tache_id === t.id && String(e.detail) === det; })) return;
+    log(t, 'question', { detail: det });
   }
   function pendingWhy() {
     var open = {};
@@ -586,6 +603,7 @@
   }
   function maybeAskWhy() {
     if ($('#sheet').open || drag) return;
+    if (!frais()) return; // attendre les données à jour : l'autre appareil a peut-être déjà répondu
     if (LS.get('pp.whyDay', '') === today()) return;
     if (!(ui.view === 'aujourdhui' || (ui.view === 'organisation' && ui.orgMode === 'jour' && ui.orgDay === today()))) return;
     if (moodYesterdayHtml()) return; // l'humeur de la veille d'abord
@@ -700,7 +718,7 @@
   function freeOf(d, skipPid) { return C.freeSlots(d, allEvents(), virtualTasks(d, skipPid), P(), fromFor(d)); }
   function refill(d) {
     var res = C.proposePlan(d, virtualTasks(d), allEvents(), S.regles, P(), today(),
-      { exclude: refusedIds(d).concat(lowPrioSlippers(d)), from: fromFor(d), extraUsed: d === today() ? doneMinutes(d) : 0, cap: budget(d).conseille });
+      { exclude: refusedIds(d).concat(lowPrioSlippers(d)), from: fromFor(d), extraUsed: d === today() ? doneMinutes(d) : 0, cap: Math.max(0, budget(d).conseille - budget(d).coursMin) });
     var ids = [];
     res.plan.forEach(function (r) {
       var id = uid('pl'); ids.push(id);
@@ -908,6 +926,7 @@
     var mvB = moodOf(C.addDays(d, -1));
     if (B.allege && mvB && +mvB.note <= 2) out.push('Hier noté difficile : travail en plus conseillé réduit de moitié.');
     if (B.baisse) out.push('Charge proposée allégée de ' + Math.round(B.baisse * 100) + ' % (' + B.fatigue + '), tes heures obligatoires ne bougent pas.');
+    if (B.deuxLongues) out.push('Deux journées de plus de 12 h d\'affilée : ce soir, pas de travail ni de révision, et couche-toi plus tôt.');
     if (B.depasse) out.push('Au-delà du conseillé de ' + C.fmtDur(B.travail - B.conseille) + '.');
     if (B.horsSommeil) out.push('Une tâche empiète sur ton sommeil (coucher ' + p.coucher + ', lever ' + p.lever + ').');
     var ov = overlapsOf(d).msgs.length;
@@ -1072,10 +1091,13 @@
       '</div></div>';
     if (noLegend) return html;
     var leg = [
-      ['var(--c-work)', 'Travail', B.travail, B.weekend ? '' : 'sur ' + C.fmtDur(B.conseille) + ' conseillées'],
-      ['var(--cyan)', 'Cours', B.coursMin, ''], ['var(--e-m)', 'Révision', B.revision, ''], ['var(--c-perso)', 'Perso', B.perso + B.sport + B.social + B.projets, ''],
+      ['var(--c-work)', 'Travail', B.travail, (B.coursMin ? 'dont ' + C.fmtDur(B.coursMin) + ' de cours, ' : '') + (B.weekend ? '' : 'sur ' + C.fmtDur(B.conseille) + ' conseillées')],
+      ['var(--e-m)', 'Révision', B.revision, ''], ['var(--c-perso)', 'Perso', B.perso + B.sport + B.social + B.projets, ''],
       ['var(--c-inter)', 'Interstices', B.interstices, ''], ['transparent', 'Libre', B.libre, '']
-    ].filter(function (x) { return x[2] > 0 || x[1] === 'Travail'; });
+    ];
+    var nc = TRI.nonCapte ? TRI.nonCapte(d, B) : null;
+    if (nc) leg.push(['var(--c-nc, #d9822b)', 'Non capté', nc.min, 'sur ' + C.fmtDur(nc.amplitude) + ' de journée réelle']);
+    leg = leg.filter(function (x) { return x[2] > 0 || x[1] === 'Travail'; });
     return html + '<div class="fr-legend">' + leg.map(function (x) {
       return '<span class="fr-key' + (x[1] === 'Travail' && B.depasse ? ' is-over' : '') + '"><i style="--c:' + x[0] + '"></i>' + x[1] + ' <b>' + C.fmtDur(x[2]) + '</b>' + (x[3] ? ' <em>' + x[3] + '</em>' : '') + '</span>';
     }).join('') + '</div>';
@@ -1368,6 +1390,16 @@
     if (!quiet) toast(C.isPerso(t) ? 'Temps perso fait' : 'Faite en ' + C.fmtDur(total) + (prior ? ' au total' : '') + ' (prévu ' + C.fmtDur(C.num(t.duree_min) || 30) + ')');
     render();
   }
+  /* Garde-fou : une séance de plus de 12 h, ou plus longue que la journée saisie, demande une confirmation */
+  function garde(t, min, suite) {
+    var amp = TRI.amplitudeMin ? TRI.amplitudeMin(today()) : null;
+    if (min <= 720 && !(amp && min > amp)) { suite(min); return; }
+    ui.gardeCb = suite;
+    openSheet('<h2>Ça fait ' + C.fmtDur(Math.round(min)) + ', c\'est bien ça ?</h2><p class="muted">« ' + esc(t.titre) + ' », prévue ' + C.fmtDur(C.num(t.duree_min) || 30) + '. ' +
+      (min > 720 ? 'Plus de 12 h : le chrono a peut-être tourné sans toi.' : 'C\'est plus long que ta journée (' + C.fmtDur(amp) + ').') + ' Corrige si besoin.</p>' +
+      '<label class="field"><span>Temps réellement passé, en minutes</span><input id="garde-min" type="number" inputmode="numeric" min="1" value="' + (C.num(t.duree_min) || 30) + '"></label>' +
+      '<div class="row-actions"><button class="btn primary" data-act="garde-ok">Valider</button><button class="btn" data-act="garde-tel" data-v="' + Math.round(min) + '">Garder ' + C.fmtDur(Math.round(min)) + '</button></div>');
+  }
   function askDuration(t) {
     if (C.isPerso(t)) { finishTask(t, C.num(t.duree_min) || 30); return; }
     var plan = C.num(t.duree_min) || 30;
@@ -1484,13 +1516,27 @@
   }
 
   /* Travail fait sans tâche prévue : il compte dans la journée comme le reste */
-  function workLate(o) {
-    openSheet('<h2>Noter après coup</h2>' + lateSwitch('work', o) + '<form data-form="work">' +
+  function workLate(o, mode) {
+    if (mode === 'afaire') { workToDo(); return; }
+    openSheet('<h2>Noter après coup</h2>' + lateSwitch('work', o) + workModeSwitch('fait') + '<form data-form="work">' +
       '<label class="field"><span>Quoi</span><input name="titre" required placeholder="Urgence client, demande de JSM…"></label>' +
       '<div class="field"><span>Entité</span><div class="chips">' + C.ENTITES.map(function (e, i) { return '<label class="chip"><input type="radio" name="entite" value="' + esc(e) + '"' + (i === 0 ? ' checked' : '') + '><i style="--e:var(--e-' + ENT_KEY[e] + ')"></i>' + esc(ENT_SHORT[e]) + '</label>'; }).join('') + '</div></div>' +
       '<label class="field"><span>Durée (min)</span><input name="dur" type="number" inputmode="numeric" min="5" step="5" value="60"></label>' +
       lateWhen(o, 60) +
       '<div class="row-actions"><button class="btn primary" type="submit">Enregistrer</button><button class="btn" type="button" data-act="close">Annuler</button></div></form>', { noFocus: true });
+  }
+  function workModeSwitch(m) {
+    return '<div class="seg late-seg"><button type="button" aria-pressed="' + (m === 'fait') + '" data-act="work-mode" data-v="fait">Déjà fait</button><button type="button" aria-pressed="' + (m === 'afaire') + '" data-act="work-mode" data-v="afaire">À faire aujourd\'hui</button></div>';
+  }
+  /* Travail urgent arrivé dans la journée, pas encore fait : une tâche du jour, marquée « non prévu » */
+  function workToDo() {
+    var n = Math.ceil(nowMin() / 5) * 5;
+    openSheet('<h2>Travail non prévu</h2>' + workModeSwitch('afaire') + '<form data-form="work-todo">' +
+      '<label class="field"><span>Quoi</span><input name="titre" required placeholder="Urgence client, demande de JSM…"></label>' +
+      '<div class="field"><span>Entité</span><div class="chips">' + C.ENTITES.map(function (e, i) { return '<label class="chip"><input type="radio" name="entite" value="' + esc(e) + '"' + (i === 0 ? ' checked' : '') + '><i style="--e:var(--e-' + ENT_KEY[e] + ')"></i>' + esc(ENT_SHORT[e]) + '</label>'; }).join('') + '</div></div>' +
+      '<div class="field-row"><label class="field"><span>Durée (min)</span><input name="dur" type="number" inputmode="numeric" min="5" step="5" value="60"></label>' +
+      '<div class="field"><span>À (facultatif)</span>' + timeSelect('debut', n < 22 * 60 ? C.fromMin(n) : '', true) + '</div></div>' +
+      '<div class="row-actions"><button class="btn primary" type="submit">Ajouter à ma journée</button><button class="btn" type="button" data-act="close">Annuler</button></div></form>', { noFocus: true });
   }
   function startOf(f) {
     var jour = String((f.jour && f.jour.value) || today()), deb = readTime(f, 'debut') || fromNowRounded();
@@ -2089,13 +2135,24 @@
         break;
       case 'set-prio': saveTask(t, { prio: +a.dataset.v }, { action: 'modifie', detail: 'priorité' }); closePop(); render(); break;
       case 'set-ent': saveTask(t, { entite: a.dataset.v }, { action: 'modifie', detail: 'entité' }); closePop(); render(); break;
-      case 'done': if (t) { if (timer && timer.id === t.id) finishTask(t, (Date.now() - timer.start) / 60000); else askDuration(t); } break;
+      case 'done': if (t) { if (timer && timer.id === t.id) garde(t, (Date.now() - timer.start) / 60000, function (m) { finishTask(t, m); }); else askDuration(t); } break;
       case 'start': if (t) startTask(t); break;
-      case 'finish': if (t && timer) finishTask(t, (Date.now() - timer.start) / 60000); else if (t) askDuration(t); break;
-      case 'stop': if (timer) { var sm = stopTimer(); toast(sm ? C.fmtDur(sm) + ' comptées dans ta journée, la tâche reste à faire' : 'Chrono arrêté'); render(); } break;
+      case 'finish': if (t && timer) garde(t, (Date.now() - timer.start) / 60000, function (m) { finishTask(t, m); }); else if (t) askDuration(t); break;
+      case 'stop':
+        if (timer) {
+          var tt = getTask(timer.id), elT = (Date.now() - timer.start) / 60000;
+          var arreter = function (m) {
+            if (m < elT - 0.5 && timer) timer.start = Date.now() - m * 60000; // temps corrigé à la main
+            var sm = stopTimer(); toast(sm ? C.fmtDur(sm) + ' comptées dans ta journée, la tâche reste à faire' : 'Chrono arrêté'); render();
+          };
+          if (tt) garde(tt, elT, arreter); else arreter(elT);
+        } break;
+      case 'garde-ok': var gm = C.num($('#garde-min').value), gcb = ui.gardeCb; if (gm && gcb) { ui.gardeCb = null; closeSheet(); gcb(gm); } break;
+      case 'garde-tel': var gcb2 = ui.gardeCb; if (gcb2) { ui.gardeCb = null; closeSheet(); gcb2(+a.dataset.v); } break;
+      case 'work-mode': closeSheet(); workLate(null, a.dataset.v); break;
       case 'work-late': workLate(ui.view === 'organisation' && ui.orgDay <= today() ? { jour: ui.orgDay } : null); break;
       case 'dur-pick': $all('[data-act="dur-pick"]').forEach(function (b) { b.setAttribute('aria-pressed', b === a); }); $('#dur-custom').value = a.dataset.v; break;
-      case 'dur-ok': if (t) { var v = C.num($('#dur-custom').value); if (v) { closeSheet(); finishTask(t, v); } } break;
+      case 'dur-ok': if (t) { var v = C.num($('#dur-custom').value); if (v) { closeSheet(); garde(t, v, function (m) { finishTask(t, m); }); } } break;
       case 'close': closeSheet(); break;
       case 'notif-on': enableNotifs(); break;
       case 'notif-off': disableNotifs(); break;
@@ -2184,6 +2241,14 @@
         duree_min: wd, jour: ws.jour, debut: ws.debut, statut: 'Fait', fait_le: nowIso(), duree_reelle_min: wd, origine: 'Non prévu' });
       logSeance(wt, wd, ws.ms); log(wt, 'fait', { duree_reelle: wd, detail: 'non prévu' });
       closeSheet(); toast(C.fmtDur(wd) + ' de travail ajoutées' + (ws.jour === today() ? '' : ' le ' + C.shortDate(ws.jour))); render();
+    } else if (f.dataset.form === 'work-todo') {
+      var tfd = new FormData(f), td = C.num(tfd.get('dur')) || 60, tdeb = readTime(f, 'debut') || '';
+      var tt2 = createTask({ titre: String(tfd.get('titre') || 'Travail non prévu').trim(), entite: String(tfd.get('entite') || 'ETS MAURAGE'), type: 'Fond', prio: 1,
+        duree_min: td, jour: today(), debut: '', origine: 'Non prévu' });
+      log(tt2, 'non_prevu', { detail: 'ajouté dans la journée' });
+      closeSheet();
+      if (tdeb) { guardPlace(tt2, today(), tdeb); return; }
+      toast('Ajouté à ta journée, à placer'); render();
     } else if (f.dataset.form === 'why') {
       saveWhy(f);
     } else if (f.dataset.form === 'suite') {
@@ -2255,7 +2320,11 @@
   }
   window.addEventListener('hashchange', route);
   document.addEventListener('click', function (e) { var f = e.target.closest('[data-filter="retard"]'); if (f) { ui.filtre.statut = 'retard'; } }, true);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) { checkDay(); load(); checkClicked(); markSeen(); } });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { flush(true); return; } // l'iPhone peut fermer l'app : on envoie tout de suite ce qui attend
+    checkDay(); load(); checkClicked(); markSeen();
+  });
+  window.addEventListener('pagehide', function () { flush(true); });
   window.addEventListener('pageshow', function () { if (checkDay()) load(); });
   setInterval(function () {
     if (document.hidden) return;
@@ -2264,7 +2333,7 @@
     var nl = $('.nowline'); if (nl) nl.style.top = yOf(nowMin()) + 'px';
     
   }, 30000);
-  setInterval(function () { if (!document.hidden && cfg && !drag && !resize && !$('#sheet').open) load(); }, 120000);
+  setInterval(function () { if (!document.hidden && cfg && !drag && !resize && (!$('#sheet').open || (ui.whyShown && ui.whyShown.length))) load(); }, 120000);
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(function () { /* hors ligne indisponible */ });
@@ -2277,6 +2346,10 @@
   TRI.timeSelect = timeSelect; TRI.readTime = readTime; TRI.getTask = getTask; TRI.dayTasks = dayTasks; TRI.moodOf = moodOf; TRI.ICON = ICON;
   TRI.cap1 = cap1; TRI.face = face; TRI.load = load; TRI.flush = function () { scheduleFlush(0); }; TRI.queue = function () { return queue; };
   TRI.$ = $; TRI.$all = $all; TRI.ENT_KEY = ENT_KEY; TRI.openTarget = openTarget;
+  TRI.budget = budget; TRI.log = log; TRI.saveTask = saveTask; TRI.createTask = createTask; TRI.logSeance = logSeance; TRI.spentOn = spentOn;
+  TRI.openSuite = openSuite; TRI.RAISONS = RAISONS; TRI.guardPlace = guardPlace; TRI.events = events; TRI.ENT_SHORT = ENT_SHORT;
+  TRI.stopTimerFor = function (id) { if (timer && timer.id === id) { var st = timer.start; timer = null; persist(); return st; } return null; };
+  TRI.timerId = function () { return timer ? timer.id : null; };
   if (TRI.init) TRI.init();
   syncCfgToSw();
   route();
