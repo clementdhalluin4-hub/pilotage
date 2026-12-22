@@ -61,7 +61,7 @@
   function clocheOn(t) { return !!t && (t.cloche === true || String(t.cloche) === '1'); }
 
   function P() { var o = {}; Object.keys(DEFAULT_PARAMS).forEach(function (k) { o[k] = DEFAULT_PARAMS[k]; }); Object.keys(S.parametres || {}).forEach(function (k) { if (S.parametres[k] !== '') o[k] = S.parametres[k]; }); return o; }
-  function persist() { LS.set(cfg ? 'pp.cache' : 'pp.demo', S); LS.set('pp.queue', queue); LS.set('pp.timer', timer); LS.set('pp.inter', inter); }
+  function persist() { LS.set(cfg ? 'pp.cache' : 'pp.demo', S); LS.set('pp.queue', queue); if (cfg) LS.set('pp.srv', srv); LS.set('pp.timer', timer); LS.set('pp.inter', inter); }
   /* Changement de jour : l'app installée sur l'iPhone reste ouverte des jours en arrière-plan,
      la journée affichée suit donc la vraie date dès que l'on revient dessus. */
   function checkDay() {
@@ -98,6 +98,7 @@
   function sendable(op) { return !EXTRA[op.type] || (C.num(S.passerelle_v) || 0) >= 2 || !cfg; }
   function applyOp(op) {
     var d = op.data;
+    if (d && d._base) { d = Object.assign({}, d); delete d._base; }
     if (EXTRA[op.type]) { var ek = EXTRA[op.type][0]; S[ek] = S[ek] || []; upsertLocal(S[ek], EXTRA[op.type][1], d); return; }
     if (op.type === 'tache') upsertLocal(S.taches, 'id', d);
     else if (op.type === 'journal') { if (!S.journal.some(function (e) { return e.horodatage === d.horodatage && e.tache_id === d.tache_id && e.action === d.action; })) S.journal.push(d); }
@@ -110,15 +111,56 @@
     for (var i = 0; i < arr.length; i++) if (String(arr[i][key]) === String(obj[key])) { Object.assign(arr[i], obj); return arr[i]; }
     arr.push(Object.assign({}, obj)); return obj;
   }
+  /* Tâches : on n'envoie que les champs modifiés, avec la valeur que l'appareil croyait trouver dans la base (_base).
+     Un appareil resté en arrière-plan, ou un envoi en attente depuis la veille, ne peut donc plus remettre
+     l'ancienne priorité ou l'ancien statut d'une tâche modifiée entre-temps sur l'autre appareil. */
+  var srv = LS.get('pp.srv', {}); // dernière version connue de chaque tâche dans la base
+  var inflight = [], acked = [];
+  function sv(v) { return v === null || v === undefined ? '' : String(v); }
+  function attendu(id) {
+    var o = srv[id] ? Object.assign({}, srv[id]) : null;
+    queue.forEach(function (op) { if (op.type === 'tache' && String(op.data.id) === String(id)) { var d = Object.assign({}, op.data); delete d._base; o = Object.assign(o || {}, d); } });
+    return o;
+  }
+  function patchTache(task) {
+    var ref = attendu(task.id);
+    if (!ref) return JSON.parse(JSON.stringify(task)); // nouvelle tâche : tout est envoyé
+    var patch = { id: task.id, maj_le: task.maj_le || nowIso() }, base = {}, n = 0;
+    Object.keys(task).forEach(function (k) {
+      if (k === 'id' || k === 'maj_le' || k.charAt(0) === '_') return;
+      if (sv(task[k]) !== sv(ref[k])) { patch[k] = task[k]; base[k] = sv(ref[k]); n++; }
+    });
+    if (!n) return null;
+    patch._base = base;
+    // Un envoi pas encore parti pour la même tâche est fusionné avec celui-ci
+    for (var i = queue.length - 1; i >= 0; i--) {
+      var op = queue[i];
+      if (op.type !== 'tache' || String(op.data.id) !== String(task.id) || inflight.indexOf(op) !== -1) continue;
+      if (!op.data._base) break; // ancien envoi complet : on le laisse tel quel
+      var b = Object.assign({}, op.data._base); Object.keys(base).forEach(function (k) { if (!(k in b)) b[k] = base[k]; });
+      var merged = Object.assign({}, op.data, patch); merged._base = b;
+      queue.splice(i, 1); return JSON.parse(JSON.stringify(merged));
+    }
+    return JSON.parse(JSON.stringify(patch));
+  }
   function push(type, data) {
     // Données de vie en attente de la passerelle v2 : la dernière version d'un même élément remplace la précédente
     if (EXTRA[type] && !sendable({ type: type })) {
       var kf = EXTRA[type][1];
       queue = queue.filter(function (op) { return !(op.type === type && String(op.data[kf]) === String(data[kf])); });
     }
-    queue.push({ type: type, data: JSON.parse(JSON.stringify(data)) }); applyOp({ type: type, data: data }); persist(); scheduleFlush(); }
+    var envoi = type === 'tache' ? patchTache(data) : JSON.parse(JSON.stringify(data));
+    if (type === 'tache') upsertLocal(S.taches, 'id', data);
+    else applyOp({ type: type, data: data });
+    if (envoi) queue.push({ type: type, data: envoi });
+    persist(); if (envoi) scheduleFlush(); }
+  function noterBase(op) {
+    if (op.type !== 'tache') return;
+    var d = Object.assign({}, op.data); delete d._base;
+    srv[d.id] = Object.assign(srv[d.id] || {}, d);
+  }
 
-  var flushTimer = null, flushing = false, retryDelay = 2000;
+  var flushTimer = null, flushing = false, retryDelay = 2000, loadSeq = 0;
   function scheduleFlush(delay) { if (!cfg) return; clearTimeout(flushTimer); flushTimer = setTimeout(flush, delay == null ? 400 : delay); }
   function flush(urgent) {
     if (!cfg || !queue.length) return;
@@ -127,40 +169,56 @@
     flushing = true; setSync('envoi');
     var batch = queue.filter(sendable).slice(0, 40);
     if (!batch.length) { flushing = false; setSync(queue.length ? 'attente' : 'ok'); return; }
+    inflight = batch;
     fetch(cfg.url, { method: 'POST', keepalive: !!urgent, body: JSON.stringify({ key: cfg.key, ops: batch }), headers: { 'Content-Type': 'text/plain;charset=utf-8' } })
       .then(function (r) { return r.json(); })
       .then(function (res) {
-        flushing = false;
+        flushing = false; inflight = [];
         if (!res.ok) { setSync(res.erreur === 'cle' ? 'cle' : 'erreur'); return; }
+        var now = Date.now();
+        batch.forEach(function (op) { noterBase(op); acked.push({ op: op, at: now }); });
+        acked = acked.filter(function (a) { return now - a.at < 10 * 60000; });
         queue = queue.filter(function (op) { return batch.indexOf(op) === -1; }); persist(); retryDelay = 2000;
         var reste = queue.filter(sendable).length;
         setSync(reste ? 'envoi' : (queue.length ? 'attente' : 'ok'));
         if (reste) scheduleFlush(0);
       })
-      .catch(function () { flushing = false; setSync('horsligne'); scheduleFlush(retryDelay); retryDelay = Math.min(retryDelay * 2, 60000); });
+      .catch(function () { flushing = false; inflight = []; setSync('horsligne'); scheduleFlush(retryDelay); retryDelay = Math.min(retryDelay * 2, 60000); });
   }
   function load() {
     if (!cfg) { setSync('demo'); afterLoad(); return Promise.resolve(); }
     setSync('chargement');
+    var seq = ++loadSeq, debut = Date.now(); ui.loadTry = debut;
     var t = today(), from = C.addDays(C.mondayOf(t), -7), to = C.addDays(t, 21);
     var url = cfg.url + '?key=' + encodeURIComponent(cfg.key) + '&from=' + from + '&to=' + to + '&journal_depuis=' + C.addDays(t, -70);
     return fetch(url).then(function (r) { return r.json(); }).then(function (res) {
+      if (seq !== loadSeq) return; // un chargement plus récent est parti : on ignore celui-ci
       if (!res.ok) { setSync(res.erreur === 'cle' ? 'cle' : 'erreur'); return; }
       ['taches', 'journal', 'regles', 'plan', 'humeur', 'sante', 'vie', 'creneaux', 'objectifs', 'mesures', 'competences'].forEach(function (k) { S[k] = res[k] || []; });
       S.passerelle_v = C.num(res.version) || 1; ui.loadedOk = true; ui.freshAt = Date.now();
       S.parametres = res.parametres || {}; S.evenements = res.evenements || []; S.base_id = res.base_id || ''; S.synchro = nowIso();
+      // La base lue peut dater d'avant un envoi qui vient d'être enregistré : ces envois sont réappliqués
+      srv = {}; S.taches.forEach(function (x) { srv[x.id] = Object.assign({}, x); });
+      acked.forEach(function (a) { if (a.at >= debut) { applyOp(a.op); noterBase(a.op); } });
       queue.forEach(applyOp);
       if (ui.whyShown && ui.whyShown.length && $('#sheet').open) {
         var encore = pendingWhy().map(function (w) { return w.id; });
         if (!ui.whyShown.some(function (w) { return encore.indexOf(w.id) !== -1; })) { ui.whyShown = []; LS.set('pp.whyDay', today()); closeSheet(); }
       }
       persist(); setSync(queue.filter(sendable).length ? 'envoi' : (queue.length ? 'attente' : 'ok')); afterLoad(); scheduleFlush(0);
-    }).catch(function () { setSync('horsligne'); afterLoad(); });
+    }).catch(function () { if (seq === loadSeq) { setSync('horsligne'); afterLoad(); } });
   }
   /* Données fraîches : chargées depuis la base il y a moins de 5 minutes. Les décisions qui écrivent
      dans le Journal (tâches non faites, questions « Pourquoi ? », dérives) ne se prennent que sur des
      données fraîches : sinon un appareil resté en arrière-plan reposerait des questions déjà réglées sur l'autre. */
-  function frais() { return !cfg || (ui.freshAt && Date.now() - ui.freshAt < 5 * 60000); }
+  /* Moins d'une minute : une réponse donnée sur l'autre appareil juste avant est bien prise en compte.
+     Si les données sont plus anciennes, un chargement est lancé et les questions attendent qu'il revienne. */
+  function frais() {
+    if (!cfg) return true;
+    var ok = !!ui.freshAt && Date.now() - ui.freshAt < 60000;
+    if (!ok && !document.hidden && (!ui.loadTry || Date.now() - ui.loadTry > 20000)) setTimeout(load, 0);
+    return ok;
+  }
   TRI.frais = frais;
   function setSync(st) {
     ui.syncState = st;
@@ -571,13 +629,15 @@
     log(t, 'question', { detail: det });
   }
   function pendingWhy() {
-    var open = {};
+    var open = {}, closes = {};
     S.journal.slice().sort(function (x, y) { return String(x.horodatage) < String(y.horodatage) ? -1 : (String(x.horodatage) > String(y.horodatage) ? 1 : 0); }).forEach(function (e) {
       if (e.action === 'question') {
         var p = String(e.detail || '').split('|');
+        // Même question déjà posée et réglée (sur cet appareil ou sur l'autre) : on ne la repose pas
+        if (closes[e.tache_id + '#' + String(e.detail || '')]) return;
         delete open[e.tache_id];
-        open[e.tache_id] = { id: e.tache_id, kind: p[0] || 'decale', jourOrig: p[1] || '', debutOrig: p[2] || '', pose: String(e.horodatage).slice(0, 10) };
-      } else if ((e.action === 'raison' || e.action === 'question_passee') && open[e.tache_id]) delete open[e.tache_id];
+        open[e.tache_id] = { id: e.tache_id, kind: p[0] || 'decale', jourOrig: p[1] || '', debutOrig: p[2] || '', pose: String(e.horodatage).slice(0, 10), det: String(e.detail || '') };
+      } else if ((e.action === 'raison' || e.action === 'question_passee') && open[e.tache_id]) { closes[e.tache_id + '#' + open[e.tache_id].det] = true; delete open[e.tache_id]; }
     });
     return Object.keys(open).map(function (k) { return open[k]; });
   }
@@ -1871,7 +1931,8 @@
       (cfg ? notifSettingsHtml() : '') +
       (S.base_id ? '<p class="muted"><a href="https://docs.google.com/spreadsheets/d/' + esc(S.base_id) + '" target="_blank" rel="noopener">Ouvrir la base Google Sheets</a></p>' : '') +
       '<p class="muted">Sur téléphone, ajoute le site à l\'écran d\'accueil depuis le menu de partage du navigateur : il s\'ouvrira en plein écran.</p>' +
-      '<p class="muted">Dernière synchronisation : ' + esc(S.synchro || 'jamais') + '. Envois en attente : ' + queue.length + '.</p>');
+      '<p class="muted">Dernière synchronisation : ' + esc(S.synchro || 'jamais') + '. Envois en attente : ' + queue.length + '.</p>' +
+      '<p class="muted">Site v16, passerelle v' + esc(S.passerelle_v || '?') + (P().passerelle_maj ? ' : ' + esc(P().passerelle_maj) : '') + '.</p>');
   }
 
   /* Glisser-déposer : souris immédiat, doigt après un appui long */

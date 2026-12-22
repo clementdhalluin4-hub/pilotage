@@ -25,7 +25,7 @@ var COLUMNS = {
   Mesures: ['id', 'objectif_id', 'mois', 'valeur', 'preuve', 'horodatage'],
   Competences: ['id', 'nom', 'branche', 'niveaux', 'niveau', 'preuve', 'evalue_le', 'statut', 'cree_le', 'maj_le']
 };
-var VERSION = 2;
+var VERSION = 3;
 var EXTRA = { sante: ['Sante', 'jour'], vie: ['Vie', 'id'], creneau: ['Creneaux', 'id'], objectif: ['Objectifs', 'id'], mesure: ['Mesures', 'id'], competence: ['Competences', 'id'] };
 
 var DEFAULT_PARAMS = [
@@ -113,6 +113,7 @@ function upsert_(name, keyField, obj) {
     if (String(data[i][keyIdx]) === String(obj[keyField])) { rowIdx = i + 1; break; }
   }
   var base = rowIdx > 0 ? data[rowIdx - 1] : head.map(function () { return ''; });
+  obj = garde_(head, base, rowIdx > 0, obj);
   var row = head.map(function (h, i) {
     if (Object.prototype.hasOwnProperty.call(obj, h)) return obj[h] === null || obj[h] === undefined ? '' : obj[h];
     return base[i] === undefined ? '' : base[i];
@@ -123,6 +124,34 @@ function upsert_(name, keyField, obj) {
     sh.appendRow(row);
     sh.getRange(sh.getLastRow(), 1, 1, head.length).setNumberFormat('@').setValues([row]);
   }
+}
+
+/* Envoi partiel d'une tâche (site v3) : seuls les champs modifiés arrivent, avec _base, la valeur que l'appareil
+   croyait trouver. Si la base a changé depuis (autre appareil) et que cette modification-là est plus récente,
+   le champ de la base est gardé : un envoi ancien ou un appareil en retard n'écrase plus une modification récente. */
+function garde_(head, base, existe, obj) {
+  if (!obj || !obj._base) return obj;
+  var b = obj._base, o = {};
+  Object.keys(obj).forEach(function (k) { if (k !== '_base') o[k] = obj[k]; });
+  if (!existe) return o;
+  var tz = ss_().getSpreadsheetTimeZone(), iMaj = head.indexOf('maj_le');
+  function cell(h) { var v = base[head.indexOf(h)]; return valeurTexte_(h, v, tz); }
+  var majBase = iMaj === -1 ? '' : cell('maj_le'), majOp = String(o.maj_le || '');
+  Object.keys(b).forEach(function (k) {
+    if (head.indexOf(k) === -1) return;
+    var cur = cell(k);
+    if (cur !== String(b[k]) && cur !== String(o[k] === null || o[k] === undefined ? '' : o[k]) && majBase > majOp) delete o[k];
+  });
+  if (majBase > majOp) delete o.maj_le;
+  return o;
+}
+function valeurTexte_(h, v, tz) {
+  if (v instanceof Date) {
+    if (h === 'debut' || h === 'fin' || h === 'coucher' || h === 'lever') return Utilities.formatDate(v, tz, 'HH:mm');
+    if (h === 'jour' || h === 'echeance' || h === 'jour_debut' || h === 'jour_fin') return Utilities.formatDate(v, tz, 'yyyy-MM-dd');
+    return Utilities.formatDate(v, tz, "yyyy-MM-dd'T'HH:mm:ss");
+  }
+  return v === null || v === undefined ? '' : String(v);
 }
 
 function append_(name, objs) {
@@ -288,7 +317,10 @@ function doPost(e) {
         if (!dejaJournal) dejaJournal = journalRecent_();
         var cj = cleJournal_(op.data);
         if (dejaJournal[cj]) return;
-        dejaJournal[cj] = true; append_('Journal', [op.data]);
+        // Même question « Pourquoi ? » créée sur les deux appareils : une seule est gardée
+        var cq = op.data.action === 'question' ? 'q|' + String(op.data.tache_id) + '|' + String(op.data.detail || '') : '';
+        if (cq && dejaJournal[cq]) return;
+        dejaJournal[cj] = true; if (cq) dejaJournal[cq] = true; append_('Journal', [op.data]);
       }
       else if (op.type === 'regle') upsert_('Regles', 'id', op.data);
       else if (op.type === 'plan') upsert_('Plan', 'id', op.data);
@@ -308,7 +340,10 @@ function journalRecent_() {
   var sh = ss_().getSheetByName('Journal'), out = {};
   if (!sh || sh.getLastRow() < 2) return out;
   var n = Math.min(400, sh.getLastRow() - 1);
-  sh.getRange(sh.getLastRow() - n + 1, 1, n, 3).getDisplayValues().forEach(function (r) { out[r.join('|')] = true; });
+  sh.getRange(sh.getLastRow() - n + 1, 1, n, 11).getDisplayValues().forEach(function (r) {
+    out[r.slice(0, 3).join('|')] = true;
+    if (r[2] === 'question') out['q|' + r[1] + '|' + r[10]] = true;
+  });
   return out;
 }
 function jourMoins_(n) { var d = new Date(); d.setDate(d.getDate() - n); return Utilities.formatDate(d, 'Europe/Paris', 'yyyy-MM-dd'); }

@@ -1,10 +1,10 @@
 {
-  "version": 2,
-  "note": "Journée réelle, bilan du soir, durée d'origine, synchronisation",
+  "version": 3,
+  "note": "Synchronisation par champ : un appareil en retard n'écrase plus une modification récente ; questions en double évitées",
   "fichiers": [
     {
       "fichier": "Code.gs",
-      "sha256": "44e0c92732815ade607b5c7b5fb3fac6fdc8899cb5d7fa736cb067c713d46fcc"
+      "sha256": "a0b095549d31a4981cedf5ac8f1fdaa003345121a3eeae1b4a4ac3b63cca3efc"
     },
     {
       "fichier": "MiseAJour.gs",
